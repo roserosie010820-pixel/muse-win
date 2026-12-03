@@ -142,8 +142,13 @@ class StartupWiringTests(unittest.TestCase):
             try:
                 token = handle.store.current()
                 self.assertTrue(token_mod.is_valid_shape(token))
-                self.assertEqual(oct(os.stat(cfg["token_file"]).st_mode & 0o777),
-                                 "0o600")
+                if sys.platform == "win32":
+                    # Windows 没有 POSIX 权限位：chmod 只影响只读标志，
+                    # stat 恒为 0o666，不断言模式（CI 运行 #1 的失败 1）。
+                    self.assertTrue(os.path.isfile(cfg["token_file"]))
+                else:
+                    self.assertEqual(oct(os.stat(cfg["token_file"]).st_mode & 0o777),
+                                     "0o600")
                 base = f"http://127.0.0.1:{handle.port}"
                 code, _ = _req("GET", base + "/agent/v1/roots", token=token)
                 self.assertEqual(code, 200)
@@ -487,9 +492,15 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(marker["port"], 18795)
             self.assertTrue(token_mod.is_valid_shape(
                 token_mod.load(os.path.join(install_dir, "token"))))
-            self.assertEqual(
-                oct(os.stat(os.path.join(install_dir, "token")).st_mode & 0o777),
-                "0o600")
+            if sys.platform == "win32":
+                # Windows 没有 POSIX 权限位：chmod 只影响只读标志，
+                # stat 恒为 0o666，不断言模式（CI 运行 #1 的失败 1）。
+                self.assertTrue(os.path.isfile(
+                    os.path.join(install_dir, "token")))
+            else:
+                self.assertEqual(
+                    oct(os.stat(os.path.join(install_dir, "token")).st_mode & 0o777),
+                    "0o600")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -619,7 +630,14 @@ class InstallerTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             install_dir = os.path.join(d, "install")
-            steps = run_install_timing(install_dir, self._payload(d))
+            # 计时测的是安装 mechanics，不是 Tailscale 门；Windows
+            # runner 上没有 Tailscale，不跳过会在第 1 步就停住
+            # （CI 运行 #1 的失败 6；workflow 的 timing 步同款传
+            # --skip-tailscale-check）。Linux 上不跳过，顺带覆盖
+            # “未探过”分支。
+            steps = run_install_timing(
+                install_dir, self._payload(d),
+                skip_tailscale_check=(sys.platform == "win32"))
             self.assertEqual(len(steps), 7)
             self.assertTrue(all(s.ok for s in steps))
             self.assertTrue(all(s.ms >= 0 for s in steps))

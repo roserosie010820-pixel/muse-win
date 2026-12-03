@@ -98,7 +98,12 @@ class TokenDisplayAndStoreTests(unittest.TestCase):
             self.assertNotEqual(second, first)
             self.assertEqual(store.current(), second)
             self.assertEqual(token_mod.load(p), second)  # 文件里也是新的
-            self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
+            if sys.platform == "win32":
+                # Windows 没有 POSIX 权限位：chmod 只影响只读标志，
+                # stat 恒为 0o666，不断言模式（CI 运行 #1 的失败 1）。
+                self.assertTrue(os.path.isfile(p))
+            else:
+                self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
             store.revoke()
             self.assertIsNone(store.current())
             self.assertFalse(os.path.exists(p))

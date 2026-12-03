@@ -82,7 +82,13 @@ class TokenTests(unittest.TestCase):
             p = os.path.join(d, "token")
             token_mod.save(p, TOKEN)
             self.assertEqual(token_mod.load(p), TOKEN)
-            self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
+            if sys.platform == "win32":
+                # Windows 没有 POSIX 权限位：chmod 只影响只读标志，
+                # stat 恒为 0o666，不断言模式（CI 运行 #1 的失败 1）。
+                # 文件实际保护靠 NTFS ACL（出货形态，B2 真机验）。
+                self.assertTrue(os.path.isfile(p))
+            else:
+                self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o600")
             with self.assertRaises(ValueError):
                 token_mod.save(p, "")
                 token_mod.load(p)
@@ -279,7 +285,11 @@ class SupervisorTests(unittest.TestCase):
                     time.sleep(0.1)
                 self.assertTrue(sup.is_alive())
                 pid1 = sup.status()["pid"]
-                os.kill(pid1, signal.SIGKILL)
+                # Windows 没有 SIGKILL：用 SIGTERM（os.kill 发 SIGTERM
+                # 即 TerminateProcess），监管器照样看到子进程意外退出
+                # 并重启（CI 运行 #1 的失败 7）。
+                kill_sig = getattr(signal, "SIGKILL", signal.SIGTERM)
+                os.kill(pid1, kill_sig)
                 deadline = time.monotonic() + 15
                 restarted = False
                 while time.monotonic() < deadline:

@@ -261,6 +261,25 @@ class Risk2RotationTests(unittest.TestCase):
                                "read": True, "write": True}},
         }
         handle = start_service(base_dir=d, cfg=cfg)
+        # 等桌面线就绪：start_service 不等子进程绑端口就返回，
+        # 全量跑负载大时直接调 tools/list 会撞上子进程未就绪（502），
+        # 与轮换门无关的偶发失败（修前基线跑里已出现过一次）。
+        # 等到 200 才把 handle 交给测试体；10 秒未就绪即明确失败。
+        base = f"http://127.0.0.1:{handle.port}"
+        token = handle.store.current()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            code, _ = _req(
+                "POST", base + "/desktop/mcp", token=token,
+                body={"jsonrpc": "2.0", "id": 1,
+                      "method": "tools/list", "params": {}})
+            if code == 200:
+                break
+            time.sleep(0.1)
+        else:
+            handle.stop()
+            shutil.rmtree(d, ignore_errors=True)
+            raise AssertionError("desktop line did not come up in 10s")
         return d, handle
 
     def _slow_restart(self, handle, delay=2.0):
