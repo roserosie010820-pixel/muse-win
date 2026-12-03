@@ -11,8 +11,21 @@
   3. smoke 的 _find_service_pid：onefile exe 的服务是 bootloader
      的子进程（非 stub 的直接子进程）；--module 下 proc 本身就是
      服务，没有符合条件的子进程，返回 None。
+
+第三轮补修（CI 第 8 跑 4 败）：
+  - Windows 的 CIM 模式只写了 '--stub-child' / 'stub-child'，
+    --module 的 stub_child 在 Windows 上永远找不到、也滤不掉：
+    两处都改成正则 stub[-_]child；_find_service_pid 补 -ne $PID
+    自排除（旧字面模式顺带滤掉查询自身 powershell，新正则不
+    会，必须显式排除）。
+  - 测试的 spawn 改跨平台：冻住 stub 用 python -c + marker 参数
+    （不用 bash exec -a 伪造 argv[0]）；非 stub 子进程用 python
+    父子进程（不用 bash + /proc）；等待预算 5 秒 → 15 秒
+    （Windows 上一次 CIM 全枚举 + powershell 启动就要几秒，
+    断言本身没动，没放宽）。
 """
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -40,6 +53,25 @@ def _wait_for(pred, timeout=5.0):
             return True
         time.sleep(0.05)
     return pred()
+
+
+def _cmdline_of(pid: int) -> str:
+    """跨平台读一个进程的命令行（只供测试断言用）：
+    Windows 用 CIM 按 pid 查 CommandLine，Linux 读 /proc。"""
+    if sys.platform == "win32":
+        ps = ("Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | "
+              "Select-Object -ExpandProperty CommandLine" % pid)
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=15)
+            return out.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 class JobGatingTests(unittest.TestCase):
@@ -91,7 +123,7 @@ class FindStubPidsTests(unittest.TestCase):
         try:
             self.assertTrue(_wait_for(
                 lambda: proc.pid in smoke_windows._find_stub_pids(port),
-                timeout=5.0),
+                timeout=15.0),
                 "module stub not found by _find_stub_pids")
         finally:
             proc.terminate()
@@ -104,15 +136,21 @@ class FindStubPidsTests(unittest.TestCase):
         #（没有 stub_child 子串）；修前 Linux 的 pgrep 模式只认
         # stub_child，冻住的 exe 下第 11 项找不到 stub、第 14 项
         # 恒过（空找）。
+        # 跨平台模拟：不用 bash 的 exec -a 伪造 argv[0]（那是 Linux
+        # 专属手法，Windows 上 Git Bash 的 exec -a 造出的命令行进
+        # 不了 Win32 CommandLine，CI 第 8 跑就是这么败的）；改用
+        # python -c + marker 参数——进程自己的命令行里就带着
+        # `--stub-child --port <port>`，两个平台的 finder 都按
+        # 命令行文本匹配，测的正是 finder 该找的东西。
         port = _free_port()
         proc = subprocess.Popen(
-            ["bash", "-c",
-             f'exec -a "notebook-agent --stub-child --port {port} '
-             f'--token-file /tmp/x" sleep 30'])
+            [sys.executable, "-c", "import time; time.sleep(30)",
+             "--stub-child", "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             self.assertTrue(_wait_for(
                 lambda: proc.pid in smoke_windows._find_stub_pids(port),
-                timeout=5.0),
+                timeout=15.0),
                 "frozen stub not found by _find_stub_pids")
         finally:
             proc.terminate()
@@ -123,18 +161,42 @@ class FindServicePidTests(unittest.TestCase):
     """_find_service_pid：找 proc 的直接子进程里不是 stub 的那个。"""
 
     def test_returns_non_stub_child(self):
-        # bash 派生 sleep：sleep 不是 stub，应被找回。
-        proc = subprocess.Popen(["bash", "-c", "sleep 60 & wait"])
+        # 父进程派生一个非 stub 子进程（sleep）：应被找回。
+        # 跨平台写法：父子都是 python -c（旧版用 `bash -c "sleep 60
+        # & wait"` + 读 /proc，Windows runner 上 bash 子进程的父子
+        # 关系与命令行不可靠，CI 第 8 跑就是这么败的）。
+        parent_src = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(60)  # service-child-marker']); "
+            "time.sleep(60)")
+        proc = subprocess.Popen([sys.executable, "-c", parent_src])
+        child = None
         try:
             self.assertTrue(_wait_for(
                 lambda: smoke_windows._find_service_pid(proc.pid) is not None,
-                timeout=5.0))
+                timeout=15.0))
             child = smoke_windows._find_service_pid(proc.pid)
             self.assertIsNotNone(child)
             self.assertNotEqual(child, proc.pid)
-            with open(f"/proc/{child}/cmdline", "rb") as f:
-                self.assertIn(b"sleep", f.read())
+            self.assertIn("service-child-marker", _cmdline_of(child))
         finally:
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGTERM)
+                except OSError:
+                    pass
+            else:
+                # 断言失败时也别留孤儿：再找一次子进程杀掉。
+                try:
+                    leftover = smoke_windows._find_service_pid(proc.pid)
+                except Exception:
+                    leftover = None
+                if leftover is not None:
+                    try:
+                        os.kill(leftover, signal.SIGTERM)
+                    except OSError:
+                        pass
             proc.terminate()
             proc.wait(timeout=5)
 
@@ -152,7 +214,7 @@ class FindServicePidTests(unittest.TestCase):
         try:
             self.assertTrue(_wait_for(
                 lambda: stub.pid in smoke_windows._find_stub_pids(port),
-                timeout=5.0))
+                timeout=15.0))
             self.assertIsNone(
                 smoke_windows._find_service_pid(os.getpid()))
         finally:
