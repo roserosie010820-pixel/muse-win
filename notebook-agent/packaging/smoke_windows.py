@@ -52,14 +52,54 @@ def _req(method, url, token=None, body=None, timeout=10):
         return e.code, e.read()
 
 
-def _find_stub_pid(child_port: int):
-    """找 stub 子进程 PID：Windows 用 CIM 查命令行含 --stub-child 的
-    进程（与主进程同名 notebook-agent.exe，不能按镜像名杀）；
-    Linux 用 pgrep -f stub_child。找不到返回 None。"""
+def _find_stub_pids(child_port: int) -> list[int]:
+    """找 stub 子进程的全部 PID：Windows 用 CIM 查命令行含 --stub-child
+    的进程（与主进程同名 notebook-agent.exe，不能按镜像名杀）；
+    Linux 用 pgrep -f。onefile 的 stub 也是 bootloader + Python 两层，
+    两层的命令行里都有 stub 标记，都得找出来（只杀一层会漏另一层，
+    另一层还占着 child_port，重启的新 stub 绑不上端口）。
+    模式同时匹配两种写法：--module 的 stub_child 与打包 exe 的
+    --stub-child。Windows 的 CIM 查询排除查询自身的 powershell
+    （$PID：它的命令行里含查询文本本身，也会匹配上）。
+    找不到返回 []。"""
     if sys.platform == "win32":
         ps = ("Get-CimInstance Win32_Process | Where-Object { "
-              "$_.CommandLine -match '--stub-child' } | "
+              "$_.CommandLine -match '--stub-child' -and "
+              "$_.ProcessId -ne $PID } | "
               "Select-Object -ExpandProperty ProcessId")
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=15)
+            return [int(line.strip()) for line in out.stdout.splitlines()
+                    if line.strip().isdigit()]
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    try:
+        out = subprocess.run(["pgrep", "-f", f"stub[-_]child.*--port {child_port}"],
+                             capture_output=True, text=True, timeout=10)
+        return [int(line.strip()) for line in out.stdout.splitlines()
+                if line.strip().isdigit()]
+    except OSError:
+        pass
+    return []
+
+
+def _find_service_pid(proc_pid: int) -> int | None:
+    """找真正的服务进程：proc 的直接子进程里不是 stub 的那个。
+
+    onefile exe 的结构：smoke 起的是 bootloader，真正的服务
+    （main.py）是它的子进程（同名、同命令行）；stub 是服务的
+    子进程（孙进程）。--module 模式下 proc 本身就是服务，没有
+    符合条件的子进程，返回 None（调用方直接停 proc）。
+    Windows 上 TerminateProcess 无法转发：杀 bootloader 杀不掉
+    服务，服务不死 stub 就一直活着——CI 运行 #5 第 14 项就是
+    这么败的（pid=6992）；必须停服务进程本身，stub 再靠
+    supervisor 的 JobObject（KILL_ON_JOB_CLOSE）回收。"""
+    if sys.platform == "win32":
+        ps = ("Get-CimInstance Win32_Process | Where-Object { "
+              "$_.ParentProcessId -eq %d -and "
+              "$_.CommandLine -notmatch 'stub-child' } | "
+              "Select-Object -ExpandProperty ProcessId" % proc_pid)
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                                  capture_output=True, text=True, timeout=15)
@@ -71,15 +111,38 @@ def _find_stub_pid(child_port: int):
             return None
         return None
     try:
-        out = subprocess.run(["pgrep", "-f", f"stub_child.*--port {child_port}"],
+        out = subprocess.run(["pgrep", "-P", str(proc_pid)],
                              capture_output=True, text=True, timeout=10)
         for line in out.stdout.splitlines():
             line = line.strip()
-            if line.isdigit():
-                return int(line)
+            if not line.isdigit():
+                continue
+            pid = int(line)
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmdline = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            if "stub_child" in cmdline or "--stub-child" in cmdline:
+                continue
+            return pid
     except OSError:
         pass
     return None
+
+
+def _terminate_service_pid(pid: int) -> None:
+    """停服务进程：Windows 上 taskkill /F（硬杀，stub 靠 JobObject
+    回收）；Linux 上 SIGTERM（服务优雅停机，supervisor 的 killpg
+    回收 stub）。杀不掉（进程已死）不抛错。"""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                       capture_output=True, timeout=15)
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def _kill_pid(pid: int) -> None:
@@ -232,12 +295,15 @@ def main(argv: list[str] | None = None) -> int:
                                  "method": "tools/list", "params": {}})
             check("desktop without token -> 401", code == 401, str(code))
             # 11. 杀子进程 → 监管器重启 + 桌面线仍通
-            stub_pid = _find_stub_pid(args.child_port)
-            if stub_pid is None:
+            # stub 是两层（bootloader + Python），两层都杀干净再等重启，
+            # 否则活着的那层还占着 child_port，新 stub 绑不上端口。
+            stub_pids = _find_stub_pids(args.child_port)
+            if not stub_pids:
                 check("child killed -> supervisor restarted", False,
                       "stub child pid not found")
             else:
-                _kill_pid(stub_pid)
+                for pid in stub_pids:
+                    _kill_pid(pid)
                 time.sleep(4)
                 log_text = ""
                 apath = os.path.join(base_dir, "audit.log")
@@ -274,15 +340,26 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(seqs)} entries, seq {seqs[:3]}...{seqs[-3:] if seqs else []}")
     finally:
         # 14. 停服务后无残留子进程
-        proc.terminate()
+        # 停的是真正的服务进程，不是 bootloader（onefile 结构，见
+        # _find_service_pid）：--exe 模式下 proc 是 bootloader，服务
+        # 是它的子进程；--module 模式下 proc 本身就是服务。
+        # Windows 上 TerminateProcess 无法转发，杀 bootloader 杀不掉
+        # 服务（CI 运行 #5 的败因）；服务硬杀后 stub 靠 supervisor
+        # 的 JobObject（KILL_ON_JOB_CLOSE）回收。Linux 上 SIGTERM
+        # 走服务优雅停机（handle.stop() → killpg）。
+        target = _find_service_pid(proc.pid)
+        if target is not None:
+            _terminate_service_pid(target)
+        else:
+            proc.terminate()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
         time.sleep(1)
-        leftover = _find_stub_pid(args.child_port)
-        check("no leftover stub child after stop", leftover is None,
+        leftover = _find_stub_pids(args.child_port)
+        check("no leftover stub child after stop", not leftover,
               f"pid={leftover}" if leftover else "")
         log_f.close()
 
