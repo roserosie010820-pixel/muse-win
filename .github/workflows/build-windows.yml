@@ -1,0 +1,64 @@
+name: B1-12 Windows packaging check
+# B1-12 Windows 打包与安装实测：exe 打包 + 冒烟 14 项 + 安装计时。
+# 手动触发（workflow_dispatch）或推 notebook-agent/** 时触发。
+# 跑完后读 Artifacts 里的结果文件（smoke + timing），把数字贴进
+# B1-12 交回；Artifacts 里没有结果 = 没跑过，不许写“已验证”。
+# 注意：runner 上没有 Tailscale，安装计时用 --skip-tailscale-check
+# （只供 CI；真实用户安装不许跳过，见 installer.py）。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "notebook-agent/**"
+
+jobs:
+  build-and-smoke:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: notebook-agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install test and build deps
+        # B2-5 补：单测要 segno / zxing-cpp / pypng / numpy（test_qr、test_b1_12/13），
+        # PyInstaller 打包要 collect segno；原来只有 pyinstaller，单测与打包都会缺包失败。
+        run: pip install segno zxing-cpp pypng numpy websocket-client
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+
+      - name: Build exe
+        run: |
+          pyinstaller packaging/notebook-agent.spec --noconfirm `
+            --distpath dist --workpath build
+          dir dist
+
+      - name: Smoke the built exe
+        run: |
+          python packaging/smoke_windows.py --exe dist/notebook-agent.exe `
+            --results packaging/results/b1-12-windows-smoke.md
+
+      - name: Installer timing (dry-run, CI skips Tailscale check)
+        run: |
+          python -m notebook_agent.installer timing `
+            --install-dir "$env:RUNNER_TEMP/b1-12-install-test" `
+            --payload dist/notebook-agent.exe `
+            | Tee-Object packaging/results/b1-12-windows-timing.txt
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b1-12-windows-results
+          path: |
+            notebook-agent/dist/notebook-agent.exe
+            notebook-agent/packaging/results/b1-12-windows-smoke.md
+            notebook-agent/packaging/results/b1-12-windows-timing.txt
