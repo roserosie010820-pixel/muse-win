@@ -59,12 +59,15 @@ def _find_stub_pids(child_port: int) -> list[int]:
     两层的命令行里都有 stub 标记，都得找出来（只杀一层会漏另一层，
     另一层还占着 child_port，重启的新 stub 绑不上端口）。
     模式同时匹配两种写法：--module 的 stub_child 与打包 exe 的
-    --stub-child。Windows 的 CIM 查询排除查询自身的 powershell
+    --stub-child。Windows 的 CIM 查询用正则 stub[-_]child（两种
+    写法都命中；修前只写了 '--stub-child'，--module 的 stub 在
+    Windows 上永远找不到——CI 第 8 跑 4 败的根因之一）。
+    Windows 的 CIM 查询排除查询自身的 powershell
     （$PID：它的命令行里含查询文本本身，也会匹配上）。
     找不到返回 []。"""
     if sys.platform == "win32":
         ps = ("Get-CimInstance Win32_Process | Where-Object { "
-              "$_.CommandLine -match '--stub-child' -and "
+              "$_.CommandLine -match 'stub[-_]child' -and "
               "$_.ProcessId -ne $PID } | "
               "Select-Object -ExpandProperty ProcessId")
         try:
@@ -96,9 +99,18 @@ def _find_service_pid(proc_pid: int) -> int | None:
     这么败的（pid=6992）；必须停服务进程本身，stub 再靠
     supervisor 的 JobObject（KILL_ON_JOB_CLOSE）回收。"""
     if sys.platform == "win32":
+        # 排除两种 stub 写法：stub_child（--module）与 --stub-child
+        #（打包 exe）。修前只排除了 'stub-child'，--module 的 stub
+        # 不会被滤掉——CI 第 8 跑里 test_stub_child_is_filtered_out
+        # 的 assertIsNone 在 _find_stub_pids 修好后会在这里再败一次。
+        # 另外补上 -ne $PID：查询自身的 powershell 也是调用方的子
+        # 进程；旧写法里它的命令行含字面 'stub-child'，被 -notmatch
+        # 顺带滤掉了，新正则 stub[-_]child 匹配不上字面文本
+        # 'stub[-_]child'（[ 不在 [-_] 里），必须显式排除。
         ps = ("Get-CimInstance Win32_Process | Where-Object { "
               "$_.ParentProcessId -eq %d -and "
-              "$_.CommandLine -notmatch 'stub-child' } | "
+              "$_.CommandLine -notmatch 'stub[-_]child' -and "
+              "$_.ProcessId -ne $PID } | "
               "Select-Object -ExpandProperty ProcessId" % proc_pid)
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
