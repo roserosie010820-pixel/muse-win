@@ -344,8 +344,19 @@ class Installer:
             cmd = build_remove_task_command()
             if self.dry_run or sys.platform != "win32":
                 return "simulated: " + " ".join(cmd)
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return " ".join(cmd)
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode == 0:
+                return " ".join(cmd)
+            output = (result.stdout or "") + (result.stderr or "")
+            # 任务本来就不存在（例如 dry-run 安装没注册过、或用户已手动
+            # 删掉）：卸载应幂等，不算失败。英文 runner 的报错是
+            # "ERROR: The system cannot find the file specified."，
+            # 按它识别；其他失败仍报错（CI 运行 #1 的失败 2 就是这一步）。
+            if "cannot find the file specified" in output.lower():
+                return "task not present (nothing to remove)"
+            raise InstallError(
+                f"schtasks /delete 失败（rc={result.returncode}）："
+                f"{output.strip()}")
 
         def _remove_files() -> str:
             names = [os.path.basename(p) for p in
@@ -374,14 +385,18 @@ class Installer:
         return steps
 
 
-def run_install_timing(install_dir: str, payload_path: str) -> list[InstallStep]:
+def run_install_timing(install_dir: str, payload_path: str,
+                       *, skip_tailscale_check: bool = False) -> list[InstallStep]:
     """沙箱计时：dry_run 跑一遍安装，打印各步耗时（毫秒）。
 
     计的是安装逻辑（复制/marker/令牌），不认 5 分钟数字——真机
     总耗时以 B2 真人实测为准。返回步骤表（交回里贴这张表）。
+    skip_tailscale_check 只供 CI：Windows runner 上没有 Tailscale，
+    不跳过会在第 1 步就停住（CI 运行 #1 的失败 6）；真实用户安装
+    不许跳过（默认值 False）。
     """
     installer = Installer(install_dir=install_dir, payload_path=payload_path,
-                          dry_run=True)
+                          dry_run=True, skip_tailscale_check=skip_tailscale_check)
     t0 = time.monotonic()
     steps = installer.install()
     total = round((time.monotonic() - t0) * 1000, 1)
@@ -418,13 +433,17 @@ def main(argv: list[str] | None = None) -> int:
     p_timing = sub.add_parser("timing", help="沙箱计时（dry-run 跑一遍安装）")
     p_timing.add_argument("--install-dir", required=True)
     p_timing.add_argument("--payload", required=True)
+    p_timing.add_argument("--skip-tailscale-check", action="store_true",
+                          help="只供 CI：Windows runner 上没有 Tailscale；"
+                               "真实用户安装不许用")
     args = ap.parse_args(argv)
 
     if args.command == "preflight":
         print(json.dumps(default_tailscale_probe(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "timing":
-        run_install_timing(args.install_dir, args.payload)
+        run_install_timing(args.install_dir, args.payload,
+                           skip_tailscale_check=args.skip_tailscale_check)
         return 0
     if args.command == "uninstall":
         installer = Installer(install_dir=args.install_dir,

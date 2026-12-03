@@ -238,16 +238,21 @@ def resolve_desktop_fs_path(path: str, desktop_dir: str) -> str:
     沙箱上 os.path.isabs 认不出它们，显性识别后一律按绝对路径处理，
     后续 containment 在非 Windows 平台上自然不通过（fail closed），
     不静默拼到桌面目录后。
+
+    返回值分隔符统一为 "/"（平台无关）：Windows 上 normpath 会出
+    反斜杠，调用方做字符串比较会跨平台不一致（CI 运行 #1 的失败 5），
+    这里归一化；containment 检查内部仍走 os.path 机制（_check_within_roots
+    会再 normpath），不受影响。
     """
     if path == "~" or path.startswith("~/") or path.startswith("~\\"):
         path = os.path.expanduser(path)
     if os.path.isabs(path):
-        return os.path.normpath(path)
+        return os.path.normpath(path).replace(os.sep, "/")
     if len(path) >= 2 and path[1] == ":" and path[0].isalpha():
-        return os.path.normpath(path)  # Windows 盘符绝对路径
+        return os.path.normpath(path).replace(os.sep, "/")  # Windows 盘符绝对路径
     if path.startswith("\\\\"):
-        return os.path.normpath(path)  # Windows UNC 绝对路径
-    return os.path.normpath(os.path.join(desktop_dir, path))
+        return os.path.normpath(path).replace(os.sep, "/")  # Windows UNC 绝对路径
+    return os.path.normpath(os.path.join(desktop_dir, path)).replace(os.sep, "/")
 
 
 def _check_within_roots(roots: dict, target_abs: str, operation: str) -> str | None:

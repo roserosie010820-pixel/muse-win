@@ -466,8 +466,11 @@ class Guide:
         os.makedirs(demo_dir, exist_ok=True)
         seed_path = os.path.join(demo_dir, demo_filename)
         if not os.path.exists(seed_path):
-            with open(seed_path, "w", encoding="utf-8") as f:
-                f.write(DEMO_FILE_CONTENT)
+            # 二进制写：文本模式在 Windows 上会把 \n 写成 \r\n，
+            # 入口读文件是二进制原样返回，内容就对不上 DEMO_FILE_CONTENT，
+            # 第 4 步在 Windows 上必 blocked（CI 运行 #1 的失败 3、4）。
+            with open(seed_path, "wb") as f:
+                f.write(DEMO_FILE_CONTENT.encode("utf-8"))
         url = (f"{base_url}/agent/v1/read?root=demo&path="
                f"{urllib.parse.quote(demo_filename, safe='')}")
         code, raw = req("GET", url, token)
