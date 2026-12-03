@@ -51,6 +51,7 @@ jobs:
           python -m notebook_agent.installer timing `
             --install-dir "$env:RUNNER_TEMP/b1-12-install-test" `
             --payload dist/notebook-agent.exe `
+            --skip-tailscale-check `
             | Tee-Object packaging/results/b1-12-windows-timing.txt
 
       - name: Upload artifacts
