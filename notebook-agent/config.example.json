@@ -1,0 +1,1 @@
+{"allowlist":["127.0.0.1/32"],"child_port":18080,"log_file":"run/audit.log","port":null,"profile":"development","roots":{"demo":{"path":"run/roots/demo","read":true,"write":true}},"token_file":"run/token"}
