@@ -105,8 +105,10 @@ def main(argv: list[str] | None = None) -> int:
 
     base_dir = args.base_dir or tempfile.mkdtemp(prefix="b1-12-smoke-")
     os.makedirs(os.path.join(base_dir, "roots", "demo"), exist_ok=True)
-    with open(os.path.join(base_dir, "roots", "demo", "hello.txt"), "w") as f:
-        f.write("hello smoke\n")
+    # 二进制写：文本模式在 Windows 上会把 \n 写成 \r\n，raw=1 读回
+    # 是原样字节，就对不上 b"hello smoke\n"（与 guide 种子文件同款问题）。
+    with open(os.path.join(base_dir, "roots", "demo", "hello.txt"), "wb") as f:
+        f.write(b"hello smoke\n")
     config = {"profile": "development", "port": args.port,
               "child_port": args.child_port,
               "token_file": os.path.join(base_dir, "token"),
