@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>muse-win</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body style="padding:0">
+<section class="tray" aria-label="托盘小窗" style="width:100%;border:0;border-radius:0">
+  <div class="tray-h">
+    <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="none" stroke="#D97706" stroke-width="1.4"/><path d="M10 4.5 L11.2 8.8 L15.5 10 L11.2 11.2 L10 15.5 L8.8 11.2 L4.5 10 L8.8 8.8 Z" fill="#E8A33D"/></svg>
+    <span class="t-title">muse-win</span>
+    <span class="t-state"><span class="lamp" id="tray-lamp" aria-hidden="true"></span><span id="tray-state">尚未探测</span></span>
+  </div>
+  <div class="tray-b">
+    <p class="tray-line" id="tray-line">—</p>
+    <ul class="tray-log" id="tray-log"></ul>
+    <div class="tray-token">连接码 <b id="tray-token">—</b><span>（只显前 4 位）</span></div>
+  </div>
+  <div class="tray-btns">
+    <button class="btn primary" id="btn-tray-settings" type="button">打开设置</button>
+    <button class="btn" id="btn-tray-workbench" type="button">打开工作台</button>
+    <button class="btn ghost" id="btn-tray-quit" type="button">退出</button>
+  </div>
+  <p class="steps-note">四件事的步数（从托盘点开到做完）：<b>看连没连上 1 步</b>；管授权文件夹 3 步（托盘 → 设置 → 授权文件夹）；管连接码 3 步（托盘 → 设置 → 连接码）；看日志 2 步（托盘 → 看最近三条，点“打开设置”看全量是 3 步）。</p>
+</section>
+<script src="tray.js"></script>
+</body>
+</html>
