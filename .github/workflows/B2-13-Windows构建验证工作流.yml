@@ -1,0 +1,306 @@
+name: B2-13 Rust shell Windows build check
+# B2-13 Windows 构建验证 + windows-mcp sidecar 冻结（合并版，第二轮）。
+# 顺序（协调员定，取代第一轮“先推冻结 → exe 提交进 binaries/ → 再推 B2-13”）：
+#   freeze job 先跑（出 windows-mcp.exe，上传 artifact）
+#   → build job（needs: freeze）先把 artifact 下到 binaries/ 再跑
+#   cargo check / cargo test / cargo tauri build。
+# 不再把 60–100MB 的 exe 提交进 git（有超 GitHub 100MB 单文件上限的风险，且没必要）；
+# 单独的 b2-13-freeze-windows-mcp.yml 留本地作参考，不推。
+#
+# 手动触发（workflow_dispatch）或推 rust-shell / Python 骨架（e2e 的 stub 在骨架里）时触发。
+# 注意：freeze job 现在跟 push 一起跑（build job needs 它，dispatch-only 会让 push 时
+# build 被跳过）；代价是每次 push 都多一次 PyInstaller 打包，协调员已知。
+# 风格与 packaging/build-windows.yml 一致：windows-latest，免费公开库额度。
+# 跑完后读 Artifacts（b2-13-windows-results 与 windows-mcp-frozen）与 Actions 日志：
+#   - freeze-results.md：--help exit 0、tools/list 200、Screenshot 取到图、
+#     Click 返回含 "clicked at"，四项全过才算冻结门过；/health 只记录、不设门
+#   - cargo check -p notebook-agent exit 0 = B2-13 核心验收通过
+#   - cargo test -p notebook-core 52/52 + e2e 1/1
+#   - NSIS 安装器在 bundle/nsis/ 里 = Tauri 打包通路走通
+# Artifacts 里没有结果 = 没跑过，不许写“已验证”。
+# 注意：
+#   - 更新签名未配：tauri.conf.json 的 plugins.updater.pubkey 仍是
+#     TODO-B2-5 占位，TAURI_SIGNING_PRIVATE_KEY secret 未设——本次只验
+#     构建，不出签名（.sig）；构建本身不应因此失败，runner 日志为准。
+#   - Node 不需要：tauri.conf.json build.beforeBuildCommand 为空，
+#     frontendDist 是静态 ui/ 目录，无前端构建步骤。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "notebook-agent/rust-shell/**"
+      - "notebook-agent/notebook_agent/**"
+
+jobs:
+  freeze-windows-mcp:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    env:
+      WINMCP_COMMIT: 10c2564
+      WINMCP_VERSION: 0.9.0
+      CHILD_PORT: 18080
+      TEST_TOKEN: B2-13-freeze-test-token-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Clone upstream at pinned commit
+        run: |
+          git clone https://github.com/CursorTouch/Windows-MCP.git upstream-winmcp
+          cd upstream-winmcp
+          git checkout $env:WINMCP_COMMIT
+          git log --oneline -1
+          $ver = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          Write-Output "upstream version=$ver"
+          if ($ver -ne $env:WINMCP_VERSION) { throw "version mismatch: expected $env:WINMCP_VERSION, got $ver" }
+
+      - name: Install windows-mcp from pinned source
+        working-directory: upstream-winmcp
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+          python -c "import windows_mcp; print(windows_mcp.__file__)"
+
+      - name: Install PyInstaller (pinned, C1 spike version)
+        run: pip install pyinstaller==6.22.3
+
+      - name: Freeze windows-mcp.exe (onefile + --collect-all)
+        run: |
+          $site = python -c "import windows_mcp, os; print(os.path.dirname(windows_mcp.__file__))"
+          Write-Output "site-packages windows_mcp at $site"
+          pyinstaller --onefile --clean --noconfirm --name windows-mcp `
+            --collect-all windows_mcp `
+            "$site\__main__.py"
+          dir dist
+          $exe = Get-Item dist\windows-mcp.exe
+          Write-Output "exe bytes=$($exe.Length)"
+          "exe_bytes=$($exe.Length)" | Out-File -FilePath freeze-results.md -Encoding utf8
+
+      - name: Gate 1 -- --help must exit 0
+        run: |
+          $t0 = Get-Date
+          & .\dist\windows-mcp.exe --help | Tee-Object -FilePath help.txt
+          if ($LASTEXITCODE -ne 0) { throw "--help exit=$LASTEXITCODE" }
+          $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+          Add-Content freeze-results.md "--help: exit 0 in ${ms}ms"
+          Add-Content freeze-results.md ("--help first line: " + (Get-Content help.txt -TotalCount 1))
+
+      - name: Gate 2 -- serve up + tools/list + Screenshot + real Click
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$PWD\dist\windows-mcp.exe"
+          $logOut = "$PWD\serve-out.log"
+          $logErr = "$PWD\serve-err.log"
+          $proc = Start-Process -FilePath $exe -ArgumentList @(
+            'serve', '--transport', 'streamable-http', '--host', '127.0.0.1',
+            '--port', $env:CHILD_PORT, '--auth-key', $env:TEST_TOKEN,
+            '--ip-allowlist', '127.0.0.1/32', '--stateless-http'
+          ) -RedirectStandardOutput $logOut -RedirectStandardError $logErr -PassThru -WindowStyle Hidden
+          Write-Output "serve pid=$($proc.Id)"
+          function Invoke-Mcp($method, $params, $id) {
+            $body = @{ jsonrpc = '2.0'; id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 6
+            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$env:CHILD_PORT/mcp" -Method Post `
+              -Headers @{ Authorization = "Bearer $env:TEST_TOKEN"; Accept = 'application/json, text/event-stream' } `
+              -ContentType 'application/json' -Body $body -UseBasicParsing
+            $data = ($resp.Content -split "`n" | Where-Object { $_ -like 'data: *' } | ForEach-Object { $_.Substring(6) } | Select-Object -First 1)
+            if (-not $data) { throw "no SSE data line in MCP response (HTTP $($resp.StatusCode))" }
+            return ($data | ConvertFrom-Json)
+          }
+          try {
+            # /health 只记录、不设门（上游源码里没有 /health 路由）。
+            try {
+              $h = Invoke-WebRequest -Uri "http://127.0.0.1:$env:CHILD_PORT/health" -Method Get -UseBasicParsing -TimeoutSec 5
+              Add-Content freeze-results.md "/health: HTTP $($h.StatusCode) (recorded only, not a gate)"
+            } catch {
+              $msg = $_.Exception.Message -replace "`n", ' '
+              Add-Content freeze-results.md "/health: $msg (recorded only, not a gate)"
+            }
+            # 就绪门：tools/list 200 且有 result.tools（60 秒轮询）。
+            $listed = $false
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline) {
+              try {
+                $r = Invoke-Mcp 'tools/list' @{} 1
+                if ($r.result.tools) { $listed = $true; break }
+              } catch { Start-Sleep -Seconds 2 }
+            }
+            if (-not $listed) { throw 'tools/list did not return result.tools within 60s' }
+            $names = ($r.result.tools | ForEach-Object { $_.name }) -join ', '
+            Add-Content freeze-results.md "tools/list: OK ($($r.result.tools.Count) tools: $names)"
+            # Screenshot：取到 image 项（只记类型与字节数，不把 base64 写进日志）。
+            $shot = Invoke-Mcp 'tools/call' @{ name = 'Screenshot'; arguments = @{} } 2
+            if ($shot.error) { throw "Screenshot error: $($shot.error.message)" }
+            $img = $shot.result.content | Where-Object { $_.type -eq 'image' } | Select-Object -First 1
+            if (-not $img) { throw 'Screenshot returned no image item' }
+            Add-Content freeze-results.md "Screenshot: OK (image mimeType=$($img.mimeType), base64 chars=$($img.data.Length))"
+            # 一次真实 Click：桌面中央坐标单击（runner 桌面空白处）。
+            $click = Invoke-Mcp 'tools/call' @{ name = 'Click'; arguments = @{ loc = @(960, 540); button = 'left'; clicks = 1 } } 3
+            if ($click.error) { throw "Click error: $($click.error.message)" }
+            $text = ($click.result.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
+            if ($text -notmatch 'clicked at') { throw "Click reply has no 'clicked at': $text" }
+            Add-Content freeze-results.md "Click: OK ($text)"
+            Add-Content freeze-results.md 'GATES: all passed'
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Write-Output '--- serve stdout ---'
+            if (Test-Path $logOut) { Get-Content $logOut -Tail 30 }
+            Write-Output '--- serve stderr ---'
+            if (Test-Path $logErr) { Get-Content $logErr -Tail 30 }
+          }
+
+      - name: Upload artifact (exe + results)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-mcp-frozen
+          path: |
+            dist/windows-mcp.exe
+            freeze-results.md
+            help.txt
+            serve-out.log
+            serve-err.log
+
+  rust-shell-windows:
+    needs: [freeze-windows-mcp]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+        working-directory: notebook-agent\rust-shell
+    steps:
+      - uses: actions/checkout@v4
+
+      # Rust stable：tauri-build 2.7.5 要求 Rust >= 1.90；workspace 的
+      # rust-version = "1.85" 只是最低声明（B2-13 交回 §三开头）。
+      - uses: dtolnay/rust-toolchain@stable
+
+      # e2e 要 Python 3 起 stub（python3 -m notebook_agent.stub_child）。
+      # 版本与 build-windows.yml 一致（3.14）。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          python --version
+          python3 --version
+
+      - name: python3 shim
+        # entry_e2e.rs L77 起 stub 用的是 "python3"；Windows 上
+        # setup-python 只保证 python.exe，python3.exe 未核实有没有。
+        # 没有就从 python.exe 拷一个垫片，有就不动；下一步的
+        # python3 --version 是证据行。
+        run: |
+          if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+            Copy-Item "$env:pythonLocation\python.exe" "$env:pythonLocation\python3.exe"
+            Write-Output "python3 shim created from python.exe"
+          } else {
+            Write-Output "python3 already on PATH"
+          }
+          python3 --version
+
+      - name: e2e pyroot layout
+        # entry_e2e.rs L27-30 的 pyroot() 写死 $HOME/workspace/notebook-agent
+        # （沙箱路径 /home/hatch/workspace/notebook-agent）；Windows runner 上
+        # HOME 未设会落到 "/home/hatch"，stub 的 PYTHONPATH 就指错地方。
+        # 不改 Rust 代码的绕法：把骨架拷一份到 $RUNNER_TEMP\home\workspace\，
+        # cargo test 那步再把 HOME 指过去。根治是 pyroot() 改走
+        # CARGO_MANIFEST_DIR，那是代码改动，等组长定（见 B2-13 方案文档 §三）。
+        run: |
+          $homeDir = Join-Path $env:RUNNER_TEMP "home"
+          $dest = Join-Path $homeDir "workspace\notebook-agent"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\notebook-agent\*" $dest
+          Get-ChildItem $dest\notebook_agent\stub_child.py | Select-Object FullName
+
+      - name: Fetch frozen sidecar into binaries/
+        # cargo check -p notebook-agent 的 build.rs 会找
+        # binaries/windows-mcp-x86_64-pc-windows-msvc.exe（tauri.conf.json 的
+        # externalBin）；没它在位报 ResourcePathNotFound。exe 不再提交进 git，
+        # 每跑从 freeze job 的 artifact 里取，再改名成带 triple 的出货名。
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-mcp-frozen
+          path: notebook-agent/rust-shell/crates/notebook-agent/binaries
+
+      - name: Rename sidecar to triple name
+        run: |
+          $bin = "crates\notebook-agent\binaries"
+          if (-not (Test-Path "$bin\windows-mcp.exe")) { throw "freeze artifact missing: $bin\windows-mcp.exe" }
+          Copy-Item "$bin\windows-mcp.exe" "$bin\windows-mcp-x86_64-pc-windows-msvc.exe"
+          Get-Item "$bin\windows-mcp-x86_64-pc-windows-msvc.exe" | Select-Object FullName, Length
+
+      - name: cargo check -p notebook-core
+        run: cargo check -p notebook-core
+
+      - name: cargo test -p notebook-core
+        # 52 个单测 + e2e 1/1（e2e 起真实入口 + Python stub 子进程）。
+        # HOME 指向上一步备好的布局；其余环境变量不动。
+        env:
+          HOME: ${{ runner.temp }}\home
+        run: cargo test -p notebook-core
+
+      - name: cargo check -p notebook-agent
+        # B2-13 核心验收：Tauri 壳 crate（lib/tray/commands/updater/main）
+        # 的类型检查。沙箱在这步失败（gdk-sys 缺 gdk-3.0，exit 101），
+        # Windows runner 上须 exit 0 才算过。
+        run: cargo check -p notebook-agent
+
+      - name: Install tauri-cli
+        # 与 Cargo.toml 的 tauri =2.12.6 同版本；不走 npm（无前端构建，
+        # 不需要 Node）。首次编译 CLI 要几分钟，属正常。
+        run: cargo install tauri-cli --version "=2.12.6" --locked
+
+      - name: cargo tauri build
+        # 在 Tauri crate 目录跑（tauri.conf.json 在这里）。出 NSIS 安装器
+        # （bundle.targets ["nsis"]）+ release 二进制。
+        # NSIS/WiX 工具链首次运行时由 Tauri 自己下载到 %LOCALAPPDATA%\tauri。
+        # WebView2 只在运行期需要，构建期不需要；windows-latest 自带
+        # WebView2 Runtime（runner 镜像预装）。
+        working-directory: notebook-agent\rust-shell\crates\notebook-agent
+        run: |
+          cargo tauri --version
+          cargo tauri build
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b2-13-windows-results
+          path: |
+            notebook-agent/rust-shell/crates/notebook-agent/target/release/bundle/nsis/*.exe
+            notebook-agent/rust-shell/crates/notebook-agent/target/release/muse-win.exe
+
+# ---- 推库指令（组长执行，本文件只放 ~/workspace/notes/ 下，不直接推）----
+# 1. 推哪个文件：本文件 1 个（合并版；单独的 b2-13-freeze-windows-mcp.yml 不推，留本地作参考）。
+# 2. 推到 muse-win 哪个路径：.github/workflows/b2-13-rust-shell-windows.yml
+#    （与 build-windows.yml 同目录；本文件不改 build-windows.yml，
+#    两个工作流触发路径不同，不会互相重复跑同一 job——注意推
+#    notebook-agent/notebook_agent/** 会同时触发 build-windows.yml，
+#    那是已有的行为，不是本文件引入的。）
+# 3. 触发哪条 workflow：Actions → "B2-13 Rust shell Windows build check"
+#    → Run workflow（workflow_dispatch 手动触发；也可以推一次
+#    rust-shell 代码走 push 触发）。一次运行里 freeze job 先跑，build job 后跑。
+# 4. 跑完去哪里看结果：
+#    - Artifacts "windows-mcp-frozen" 里的 freeze-results.md：四项
+#      （--help / tools/list / Screenshot / Click）全过才算冻结门过；
+#      /health 只记录、不设门（上游没这路由，见文件头注释）。
+#    - Actions 日志：cargo check -p notebook-agent 一步 exit 0 即核心验收通过；
+#      cargo test -p notebook-core 一步看 52/52 + e2e 1/1。
+#    - Artifacts "b2-13-windows-results"：NSIS 安装器（bundle/nsis/*.exe）
+#      + release 二进制 muse-win.exe（[[bin]] 改名后旧名 notebook-agent.exe 不存在）。
+#    - 失败先看四处：Freeze 一步的 PyInstaller 输出（缺 hidden import 时
+#      会报 ModuleNotFound）；Gate 2 一步的 serve-err.log（serve 起不来时）；
+#      "Fetch frozen sidecar" 一步（artifact 没下下来时）；
+#      cargo tauri build 一步（NSIS 下载 / pubkey 占位告警）。
+# 5. 不需要 secret：本次只验冻结与构建，不发版、不签名。
+#    （TAURI_SIGNING_PRIVATE_KEY 是 B2-5 发版时才设，见 B2-13 交回 §六。）
+# 6. 不再有“把 exe 提交进 binaries/”这一步：build job 每次从 freeze artifact
+#    里取 exe，仓库里不存 60–100MB 的 exe。
