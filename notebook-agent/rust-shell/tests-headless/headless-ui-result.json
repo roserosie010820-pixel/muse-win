@@ -1,0 +1,161 @@
+{
+  "passed": 31,
+  "failed": 0,
+  "results": [
+    {
+      "name": "① 引导条 6 步渲染",
+      "ok": true,
+      "detail": "count=6"
+    },
+    {
+      "name": "① 当前步是第 4 步（first-task）",
+      "ok": true,
+      "detail": "now index=3"
+    },
+    {
+      "name": "① 点“再试一次”调 run_guide_step(first-task)",
+      "ok": true,
+      "detail": "[\"first-task\"]"
+    },
+    {
+      "name": "① 点完 first-task 步变 done，当前步移到第 5 步",
+      "ok": true,
+      "detail": "done=true now=4"
+    },
+    {
+      "name": "② 点“设置”打开设置页",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "② tab connection 只显一页",
+      "ok": true,
+      "detail": "[\"connection\"]"
+    },
+    {
+      "name": "② tab roots 只显一页",
+      "ok": true,
+      "detail": "[\"roots\"]"
+    },
+    {
+      "name": "② tab token 只显一页",
+      "ok": true,
+      "detail": "[\"token\"]"
+    },
+    {
+      "name": "② tab logs 只显一页",
+      "ok": true,
+      "detail": "[\"logs\"]"
+    },
+    {
+      "name": "② 授权文件夹页有 root 行",
+      "ok": true,
+      "detail": "rows=1"
+    },
+    {
+      "name": "② 连接码页只显前 4 位",
+      "ok": true,
+      "detail": "aB3x…"
+    },
+    {
+      "name": "③ 有 pending 审批时弹窗出现",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "③ 点“允许一次”调 approve",
+      "ok": true,
+      "detail": "[\"abc12345\"]"
+    },
+    {
+      "name": "③ 批完弹窗关闭",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "④ 日志区渲染 50 条",
+      "ok": true,
+      "detail": "rows=50"
+    },
+    {
+      "name": "④ 日志区可滚动（scrollHeight > clientHeight）",
+      "ok": true,
+      "detail": "1875 > 520"
+    },
+    {
+      "name": "④ filter“桌面”只剩桌面条目",
+      "ok": true,
+      "detail": "rows=10（50 条里每 5 条 1 条桌面）"
+    },
+    {
+      "name": "⑥ “截一张图”调 take_screenshot",
+      "ok": true,
+      "detail": "calls=1"
+    },
+    {
+      "name": "⑥ stub 无真实截图时如实报“截图没取到”",
+      "ok": true,
+      "detail": "截图没取到"
+    },
+    {
+      "name": "⑦ 桩在位时无“未连接”错误条",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "⑧ 设置页按钮已改叫“重新生成”",
+      "ok": true,
+      "detail": "重新生成"
+    },
+    {
+      "name": "⑧ 点“重新生成”调 regenerate_token（不再调 rotate_token）",
+      "ok": true,
+      "detail": "regenerate=1 rotate=0"
+    },
+    {
+      "name": "⑧ 重新生成后提示“新的连接码并复制”",
+      "ok": true,
+      "detail": "已生成新的连接码并复制到剪贴板，贴进 Muse 的安全卡一次就连上。"
+    },
+    {
+      "name": "⑧ 重新生成后二维码当场显出来",
+      "ok": true,
+      "detail": "shown=true svg=true"
+    },
+    {
+      "name": "⑧ 点“吊销”调 revoke_token",
+      "ok": true,
+      "detail": "calls=1"
+    },
+    {
+      "name": "⑧ 吊销后不再说“需要重新安装”，改指“重新生成”",
+      "ok": true,
+      "detail": "已吊销。点“重新生成”拿一个新的连接码，贴给 Muse 就连上。"
+    },
+    {
+      "name": "⑧ 已显示过一次时“复制”指去设置页重新生成",
+      "ok": true,
+      "detail": "已完整显示过一次，去设置页重新生成一个新的连接码。"
+    },
+    {
+      "name": "⑤ 托盘小窗状态“已连接”",
+      "ok": true,
+      "detail": "已连接"
+    },
+    {
+      "name": "⑤ 托盘小窗最近三条",
+      "ok": true,
+      "detail": "items=3"
+    },
+    {
+      "name": "⑤ 托盘小窗连接码只显前 4 位",
+      "ok": true,
+      "detail": "有效 · aB3x…"
+    },
+    {
+      "name": "⑤ 托盘“打开设置”调 open_settings",
+      "ok": true,
+      "detail": "calls=1"
+    }
+  ]
+}
