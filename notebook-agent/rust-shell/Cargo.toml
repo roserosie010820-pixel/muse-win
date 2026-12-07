@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/notebook-core", "crates/notebook-agent"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+# 发布 profile（pin 版同款）：只能放 workspace 根，成员里的会被忽略并告警。
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
