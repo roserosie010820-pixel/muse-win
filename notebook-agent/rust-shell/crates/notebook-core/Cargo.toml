@@ -1,0 +1,38 @@
+[package]
+name = "notebook-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NotebookAgent 统一入口 / 令牌 / 审计 / 监管 / 安装 / 引导 —— Python 参考骨架的 Rust 移植（pin 版 MuseLink v0.3.3 的复用模块直接复用原文）"
+
+[lib]
+name = "notebook_core"
+path = "src/lib.rs"
+
+[dependencies]
+# 版本钉死 B1-2 从 pin 版 Cargo.lock 核过的版本（B1-2 依赖清单）。
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+axum = "=0.8.9"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "net", "fs", "time", "sync", "process", "io-util"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json", "blocking"] }
+# pin 同款（B1-2 L29）：reqwest 只开 rustls-no-provider，密码学 provider 由本库
+# 在建 Client 前装（ring）。没有这行，reqwest::Client::new() 会在运行时 panic
+# “No rustls crypto provider is configured”（cargo test 已实测复现）。
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+base64 = "=0.22.1"
+subtle = "=2.6.1"
+getrandom = "=0.2.17"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+dirs = "=5.0.1"
+# 扫码单定稿：qrcode crate 0.15.0（MIT OR Apache-2.0），只拉 svg 渲染，不拉 image crate。
+qrcode = { version = "=0.15.0", default-features = false, features = ["std", "svg"] }
+
+[target.'cfg(windows)'.dependencies]
+# JobObject KILL_ON_JOB_CLOSE（C1 spike 已在 Windows runner 上实测）。
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+# 沙箱模拟：进程组 kill（不是 JobObject 等价物，见 supervisor.rs）。
+libc = "=0.2.191"
