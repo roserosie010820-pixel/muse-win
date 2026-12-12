@@ -292,8 +292,8 @@ jobs:
         with:
           name: b2-13-windows-results
           path: |
-            notebook-agent/rust-shell/crates/notebook-agent/target/release/bundle/nsis/*.exe
-            notebook-agent/rust-shell/crates/notebook-agent/target/release/muse-win.exe
+            notebook-agent/rust-shell/target/release/bundle/nsis/*.exe
+            notebook-agent/rust-shell/target/release/notebook-agent.exe
 
 # ---- 推库指令（组长执行，本文件只放 ~/workspace/notes/ 下，不直接推）----
 # 1. 推哪个文件：本文件 1 个（合并版；单独的 b2-13-freeze-windows-mcp.yml 不推，留本地作参考）。
