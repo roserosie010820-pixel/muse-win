@@ -459,7 +459,6 @@ async fn watch_loop(inner: Arc<Mutex<Inner>>, on_event: Option<SupervisorEvent>)
 /// 出货形态（B2 真机验）；C1 spike 已在 Windows runner 上实测通过。
 #[cfg(windows)]
 fn assign_to_job(child: &mut tokio::process::Child) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -482,7 +481,12 @@ fn assign_to_job(child: &mut tokio::process::Child) -> std::io::Result<()> {
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let process = HANDLE(child.as_raw_handle() as isize);
+        // tokio Child 没有 AsRawHandle，用 raw_handle()（Windows 返回 Option<RawHandle>）；
+        // windows-sys 的 HANDLE 是 *mut c_void 别名，不是元组结构体，直接 cast。
+        let process = child
+            .raw_handle()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "child has no raw handle"))?
+            as HANDLE;
         let ok = AssignProcessToJobObject(job, process);
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
