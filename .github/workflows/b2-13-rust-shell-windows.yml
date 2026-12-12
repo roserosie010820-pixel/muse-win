@@ -248,6 +248,12 @@ jobs:
           Copy-Item "$bin\dist\windows-mcp.exe" "$bin\windows-mcp-x86_64-pc-windows-msvc.exe"
           Get-Item "$bin\windows-mcp-x86_64-pc-windows-msvc.exe" | Select-Object FullName, Length
 
+      - name: Set up MSVC dev cmd
+        # ring（rustls 的 crypto provider）编 C/汇编要 cl.exe/lib.exe；
+        # windows-latest 自带 VS，但 MSVC 默认不在 PATH 里，cc-rs 找不到就
+        # 报 failed to find tool "lib.exe"（本地 Windows target 已复现）。
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: cargo check -p notebook-core
         run: cargo check -p notebook-core
 
