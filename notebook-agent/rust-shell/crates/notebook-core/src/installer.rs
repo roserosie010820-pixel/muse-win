@@ -637,6 +637,7 @@ impl Installer {
                 sources.push(dir.join(SIDECAR_TRIPLE_NAME));
             }
         }
+        let mut last_copy_error: Option<String> = None;
         for src in &sources {
             if !src.is_file() {
                 continue;
@@ -648,10 +649,24 @@ impl Installer {
                 return Ok(format!("simulated: copy {} -> {}", src.display(), dest.display()));
             }
             std::fs::create_dir_all(&self.install_dir).map_err(|e| e.to_string())?;
-            std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
-            return Ok(format!("{} -> {}", src.display(), dest.display()));
+            // 拷失败（源损坏/被占用/被杀毒软件拦）不算安装失败：试下一个来源，
+            // 全失败按“没捆”降级，文件线照常用（与找不到同一口径）。
+            match std::fs::copy(src, &dest) {
+                Ok(_) => return Ok(format!("{} -> {}", src.display(), dest.display())),
+                Err(e) => {
+                    last_copy_error = Some(format!("copy {} failed: {e}", src.display()));
+                    continue;
+                }
+            }
         }
-        Ok("sidecar not bundled (desktop unavailable, file line still works)".to_string())
+        Ok(match last_copy_error {
+            Some(e) => format!(
+                "sidecar not bundled (desktop unavailable, file line still works; {e})"
+            ),
+            None => {
+                "sidecar not bundled (desktop unavailable, file line still works)".to_string()
+            }
+        })
     }
 
     fn step_marker(&mut self) -> Result<String, String> {
@@ -985,8 +1000,14 @@ mod tests {
             .join(format!("muse-install-{}", crate::token::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let payload = dir.join("payload.exe");
-        std::fs::write(&payload, vec![0u8; 64]).unwrap();
-        std::fs::write(dir.join("windows-mcp.exe"), b"fake-sidecar").unwrap();
+        // 带 MZ 头：纯零/纯文本的假 .exe 在 Windows runner 上会被 Defender 隔离，
+        // 文件写完就消失，sidecar 步只能落到别的来源上拷、报损坏。
+        let mut fake_exe = b"MZ".to_vec();
+        fake_exe.resize(64, 0);
+        std::fs::write(&payload, &fake_exe).unwrap();
+        let mut fake_sidecar = b"MZfake-sidecar".to_vec();
+        fake_sidecar.resize(64, 0);
+        std::fs::write(dir.join("windows-mcp.exe"), &fake_sidecar).unwrap();
         let mut inst = Installer::with_probe(
             dir.join("app"),
             Some(payload.clone()),
@@ -1000,14 +1021,14 @@ mod tests {
         assert!(steps[2].ok);
         assert_eq!(
             std::fs::read(dir.join("app").join("windows-mcp.exe")).unwrap(),
-            b"fake-sidecar"
+            fake_sidecar
         );
         // 没捆 sidecar 也不算安装失败（步骤 ok，detail 写明原因）。
         let dir2 = std::env::temp_dir()
             .join(format!("muse-install-{}", crate::token::generate()));
         std::fs::create_dir_all(&dir2).unwrap();
         let payload2 = dir2.join("payload.exe");
-        std::fs::write(&payload2, vec![0u8; 64]).unwrap();
+        std::fs::write(&payload2, &fake_exe).unwrap();
         let mut inst2 = Installer::with_probe(
             dir2.join("app"),
             Some(payload2),

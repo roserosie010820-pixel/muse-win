@@ -511,8 +511,17 @@ mod tests {
 
     #[tokio::test]
     async fn healthy_exit_is_not_restarted() {
-        // /bin/sleep 6 秒后 rc=0 正常退出（存活 ≥5 秒）→ 不重启。
-        let sup = Supervisor::new(vec!["/bin/sleep".to_string(), "6".to_string()], vec![], None);
+        // 睡 6 秒后 rc=0 正常退出（存活 ≥5 秒）→ 不重启。
+        // /bin/sleep 在 Windows 上不存在，spawn 直接失败变 Crashed，须按平台选命令。
+        #[cfg(unix)]
+        let cmd = vec!["/bin/sleep".to_string(), "6".to_string()];
+        #[cfg(windows)]
+        let cmd = vec![
+            "cmd".to_string(),
+            "/c".to_string(),
+            "ping -n 7 127.0.0.1 >nul".to_string(),
+        ];
+        let sup = Supervisor::new(cmd, vec![], None);
         sup.start().await;
         assert!(sup.is_alive());
         tokio::time::sleep(Duration::from_secs(7)).await;
@@ -524,10 +533,15 @@ mod tests {
 
     #[tokio::test]
     async fn crashing_child_backs_off_and_hits_crash_loop() {
-        // /bin/false 立即 rc=1 退出 → 退避重启；60 秒内 >10 次 → crash-loop。
+        // 立即 rc=1 退出 → 退避重启；60 秒内 >10 次 → crash-loop。
         // 退避 1+2+4+8+15+30+30… ≈ 90 秒才满 11 次，测试只等前 3 次重启（约 1+2+4=7 秒）
         // 再断言 restarts ≥ 2 且 state 为 restarting/running，不等满 crash-loop（太慢）。
-        let sup = Supervisor::new(vec!["/bin/false".to_string()], vec![], None);
+        // /bin/false 在 Windows 上不存在，须按平台选命令。
+        #[cfg(unix)]
+        let cmd = vec!["/bin/false".to_string()];
+        #[cfg(windows)]
+        let cmd = vec!["cmd".to_string(), "/c".to_string(), "exit 1".to_string()];
+        let sup = Supervisor::new(cmd, vec![], None);
         sup.start().await;
         tokio::time::sleep(Duration::from_secs(8)).await;
         let st = sup.status();
