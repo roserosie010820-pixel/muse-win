@@ -645,9 +645,7 @@ impl Installer {
             if src == &dest {
                 return Ok(format!("already in place: {}", dest.display()));
             }
-            if self.dry_run {
-                return Ok(format!("simulated: copy {} -> {}", src.display(), dest.display()));
-            }
+            // 复制是文件动作，dry_run 也真拷（dry_run 只跳系统动作：计划任务、起服务）。
             std::fs::create_dir_all(&self.install_dir).map_err(|e| e.to_string())?;
             // 拷失败（源损坏/被占用/被杀毒软件拦）不算安装失败：试下一个来源，
             // 全失败按“没捆”降级，文件线照常用（与找不到同一口径）。
@@ -1008,11 +1006,13 @@ mod tests {
         let mut fake_sidecar = b"MZfake-sidecar".to_vec();
         fake_sidecar.resize(64, 0);
         std::fs::write(dir.join("windows-mcp.exe"), &fake_sidecar).unwrap();
+        // dry_run=true：文件动作真做（拷 sidecar），系统动作跳过——
+        // 否则 Windows 上 start-service 会真拉起假 payload exe，报 os error 216。
         let mut inst = Installer::with_probe(
             dir.join("app"),
             Some(payload.clone()),
             18795,
-            false,
+            true,
             true,
             Box::new(ok_probe),
         );
