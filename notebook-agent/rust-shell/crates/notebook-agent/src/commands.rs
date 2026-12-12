@@ -9,10 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use notebook_core::config::RootEntry;
-use notebook_core::guide::{
-    default_tailscale_probe, diagnose, DiagnoseHandle, DEMO_FILENAME, STEP_DEFS,
-};
-use notebook_core::installer::Installer;
+use notebook_core::guide::{diagnose as guide_diagnose, DiagnoseHandle, DEMO_FILENAME, STEP_DEFS};
+use notebook_core::installer::{default_tailscale_probe, Installer};
 use notebook_core::service::{load_config, start_service};
 use notebook_core::token::display_token;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -113,7 +111,7 @@ pub async fn run_guide_step(
             guide.run_step3(roots).map(|o| outcome_json(&o))
         }
         "first-task" => guide
-            .run_step4(&base_url, token.as_deref(), Some(&handle), None, DEMO_FILENAME)
+            .run_step4(&base_url, token.as_deref(), None, DEMO_FILENAME)
             .map(|o| outcome_json(&o)),
         "recovery" => guide
             .run_step5(&base_url, token.as_deref(), Some(&handle), None)
@@ -317,7 +315,7 @@ pub async fn diagnose(state: State<'_, AppState>) -> Result<serde_json::Value, S
     let handle = DiagnoseHandle::new(token.clone(), child_alive);
     let probe = default_tailscale_probe();
     let probe_fn = move || probe.clone();
-    Ok(diagnose(
+    Ok(guide_diagnose(
         &base_url,
         token.as_deref(),
         Some(&handle),

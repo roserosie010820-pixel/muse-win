@@ -8,8 +8,6 @@
 //! 与 tauri.conf.json（plugins.updater）；改仓库名时两处一起改
 //!（仓库名 muse-win）。
 
-use std::sync::Arc;
-
 use notebook_core::update::{
     check_update, UpdateCheck, UpdateConfig, UpdateFlow, LATEST_JSON_URL, PUBKEY_PLACEHOLDER,
 };
@@ -47,7 +45,7 @@ pub async fn plugin_check(app: &tauri::AppHandle) -> Result<Option<Update>, Stri
 /// 进度事件经 `update-progress` 发给前端；下载前 UpdateFlow 必须在 Available。
 pub async fn plugin_download_and_install(
     app: &tauri::AppHandle,
-    flow: &Arc<tokio::sync::Mutex<UpdateFlow>>,
+    flow: &tokio::sync::Mutex<UpdateFlow>,
     update: Update,
 ) -> Result<(), String> {
     {
@@ -55,21 +53,22 @@ pub async fn plugin_download_and_install(
         f.confirm_download()?;
     }
     let handle = app.clone();
-    let flow2 = Arc::clone(flow);
+    // tauri-plugin-updater 2.x：download_and_install(on_chunk, on_finish)，
+    // on_chunk(downloaded, total)，on_finish() 无参。
     let result = update
         .download_and_install(
-            move |event| {
+            |_downloaded, _total| {},
+            move || {
                 let _ = handle.emit(
                     "update-progress",
-                    serde_json::json!({ "event": format!("{event:?}") }),
+                    serde_json::json!({ "event": "downloaded" }),
                 );
             },
-            |_downloaded, _total| {},
         )
         .await;
     match result {
         Ok(()) => {
-            let mut f = flow2.lock().await;
+            let mut f = flow.lock().await;
             let _ = f.on_downloaded();
             Ok(())
         }
